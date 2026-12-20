@@ -31516,3 +31516,741 @@ https://www.google.com/search?q=getting+raw+output+of+png+image+while+fetching+i
     ## Add “enable storage encryption at rest” as an immediate post-deploy infrastructure task if not already enabled.
 
         TODO
+
+
+    ##
+    ##
+
+> API ROOT VISIBILITY OBSERVATION --------------------------------
+
+    ##
+
+    ## API root expose:
+
+        - Seeing endpoint listing at `http://localhost/api/v1/` is expected if the API root is intentionally exposed (health/discovery)
+
+        - A normal logged-in user seeing the API root page is not the same a getting access to protected data
+
+        - If the endpoint do not discover in production, lock down the API root view in `view.py` and/or make it return only a minial health payload
+
+    ## Admin IP restriction message
+
+        - The message at `http://localhost/admin/ saying Admin access is restricted to trusted IP addresses is expected from the admin IP middleware in `middleware.py`, using allowed IPs from `settings.py`.
+
+        - This means the IP gate is working
+
+        - So: local admin works by allowlisting local IPs, and prod admin works by allowlisting only trusted real IPs. No mandatory code change needed right now.
+
+    ## How DJANGO Admin should be accessed
+
+        - We must pass both cheks:
+
+            1. Requuest IP must be in DJANGO_ADMIN_ALLOWED_IPS
+            2. User must be staff or superuser in Django admin auth
+
+        - In Docker/reverse-proxy setups, client may apear as a container/gateway IP (for example 172.x.x.x), so include the effective client/proxy IP in DJANGO_ADMIN_ALLOWED_IPS if needed.
+
+        - Keep admin behind HTTPs and string credentials (an ideally VPN/allowist in Prod)
+
+    ## About `http://localhost/api/v1/admin specifically:
+
+        1. That is not Django admin route. Django admin is under `http://localhost/admin/`
+    ## Prod access for staff/superuser
+
+        - No code changes are required if these are already true:
+
+            1. DJANGO_ADMIN_ALLOWED_IPS is explicitly set to trusted office/VPN/jump-host IPs.
+            2. Proxy forwards real client IP (X-Forwarded-For) correctly.
+            3. Admin users are created with correct flags.
+            4. HTTPS is enforced.
+
+    ## Un block in local dev, it is usually the IP allowlist mismatch, not auth.
+
+        1. Admin allowist defaults for local Docker + localhost
+
+            - Updated `settings.py` to use a parsed allowist with safe local defualts:
+
+                ```
+                ADMIN_ALLOWED_IPS = get_csv_setting(
+                    "DJANGO_ADMIN_ALLOWED_IPS",
+                    "127.0.0.1,::1,172.16.0.0/12" if not IS_PRODUCTION else "",
+                )
+                ```
+
+        2. CIDR-aware admin IP checks
+
+            - Updated `middleware.py` to support both:
+                - exact IP entries
+                - CIDR ranges
+                - If now reads from settings-based ADMIN_ALLOWED_IPS and validated cleanly
+
+            - Updated Admin IP matcher to handle IPv4-mapped IPv6
+
+                ```
+                # Normalize IPv4-mapped IPv6 addresses from proxy chains
+                # (e.g. ::ffff:172.18.0.1) so IPv4 CIDR rules still match.
+                if getattr(remote_obj, "ipv4_mapped", None):
+                    remote_obj = remote_obj.ipv4_mapped
+                    remote_ip = str(remote_obj)
+
+                ```
+
+        3. Env template updated for team setup
+
+            - Updated `.env.example` with:
+
+                - DJANGO_ADMIN_ALLOWED_IPS=127.0.0.1,::1,172.16.0.012`
+                - DJANGO_DEBUG=True
+
+            - `settings.py` now loads:
+
+                - `env` as base defualts (override=False)
+                - `.env.local` as local override (override=True)
+
+                ```
+                # Load env files from the backend project directory.
+                # Keep .env as base defaults, then allow .env.local to override for local-safe customization.
+                base_env_file = BASE_DIR / ".env"
+                if base_env_file.exists():
+                    load_dotenv(base_env_file, override=False)
+
+                local_env_file = BASE_DIR / ".env.local"
+                if local_env_file.exists():
+                    load_dotenv(local_env_file, override=True)
+
+                ```
+
+            - `docker-compose.yml` add `.env.local`
+
+            ** Keep only .env in docker-compose.yml.
+            ** Keep sensitive values in Docker secrets, not in `.env`.
+            ** Keep `.env.local` only for local development overrides, not for production compose.
+            ** No mandatory code change is required.
+
+
+        4. Why this is safe
+
+            - No business logic changed.
+            - Existing local behavior is preserved.
+            - Admin access remains IP-restricted, but now works better behind Docker/proxy networks.
+            - Production still stays strict unless explicitly configured.
+
+        5. Rebuild backend:
+
+            - Rebuild backend so settings and middleware reload.
+            - Ensure your local env includes DJANGO_ADMIN_ALLOWED_IPS if you want to override defaults.
+            - Test /admin from localhost and confirm staff/superuser login works.
+
+
+
+    ## Checks logs:
+
+        `docker compose logs nginx --tail 20;`
+
+        `docker compose logs backend --tail 40`
+
+        `http://localhost/admin/`
+
+    ## app-level security hardening is significantly improved. I would still mark production-ready only after these final checks are confirmed:
+
+        *1. Secrets hygiene must be clean
+
+            - Local env sample/history previously contained real-looking secrets. Make sure all credentials are rotated before go-live.
+
+            - Ensure no real secrets are tracked in Git now, especially .env, .env.local, and any files under secrets.
+
+        *2. Use production settings path, not local-dev assumptions
+
+            - Confirm production runs with DJANGO_ENV=production and DJANGO_DEBUG=False.
+
+            - Confirm strict host/origin settings are explicitly set in settings.py.
+
+        * 3. Admin access controls
+
+            - Keep Django admin behind both staff/superuser auth and trusted IP allowlist.
+
+            - Verify production DJANGO_ADMIN_ALLOWED_IPS is restricted to real trusted office/VPN/jump-host ranges only.
+
+        * 4. Transport and proxy hardening
+
+            - TLS termination and secure headers must be enabled at the edge proxy/load balancer.
+
+            - Startup 502 race is acceptable in dev, but in prod add healthcheck orchestration to minimize boot-window errors.
+
+        * 5. Storage and infra controls
+
+            - Encrypt media and database storage at rest at the infrastructure layer.
+            - Keep Docker secrets for passwords/keys in production.
+
+        * 6. Final smoke test in production-like environment
+
+            - Login, refresh, private media, story generation, follow-up, regenerate context, review flows, and admin access.
+            - Verify no unexpected 401, 429, or 5xx under normal usage.
+
+        So: the architecture is close and mostly secure, but do not deploy with unchanged credentials or unclear secret history. If you rotate secrets and confirm the production env flags and IP allowlists, you can deploy confidently.
+
+
+        * 7. If still local-only overrides, keep them out of prod compose and use a local override compose file.
+
+    ##
+    ##
+
+> PROD-READINESS:
+
+    ### Audit for `useAxios.js`
+
+        ## Remove `console.log` on missing token
+
+            - Reason: normal state transition, noisy in production
+
+        ## Remove `console.log` before refresh attempt
+
+            - Reason: debug trace only
+
+        ## Remove `console.log` after refresh success
+
+            - Reason: debug trache only
+
+        ## Update (do not show to user as toast)
+
+            1. `console.warn` on 401
+
+                - Current: `console.warn(`Got 401: ${errorDetail}`);`
+                - Update: either remove, or send to internal logger/monitoring only in non-prod or sampled
+                - Reason: frequest auth edge path; can become noisy
+
+            2. `console.log` on refresh failure / blacklist
+
+                - Current: several console.error calls
+                - Update: route to centralized telemetry logger (Sentry/Datadog/etc.) and keep logout behavior.
+                - Reason: these are operational signals, not user-facing logs
+
+            ** Convert warn/error to internal telemetry logger or guard behind development mode:
+
+                * Added a small internal `telemetry` helper in the same file
+                * `telemetry.warn` and `telemetry.error` log only when `import.meta.env.DEV is true
+                * Replace existing `console.warn` and `console.error` calls with `telemetry`
+                * Kept all auth/refresh/logout logic unchanged
+
+    ### Audit for `StoryGeneratorPage.jsx`
+
+        ## Update the `console.log` with `telemetry` helper
+
+            ** Added a local `telemetry` helper (info, warn, error) that logs only in `import.meta.env.DEV`
+
+            ** Replaced active `console.log`, `console.warn` and `console.error` calls with `telemetry`
+
+            ** Left legacy commented block untouched.
+
+
+    ### Audit for `ReGeneratePromptPage_v3.jsx`
+
+        ## Update the `console.log` with `telemetry` helper
+
+    ### Audit for `NarrativeDetails.jsx`
+
+        ## Update the `console.log` with `telemetry` helper
+
+    ### Audit for `Index.jsx`
+
+        ## Update the `console.log` with `telemetry` helper
+
+    ### Audit for `Captcha_v3.jsx`
+
+        ## Update the `console.log` with `telemetry` helper
+
+    ### Audit for `CreateReview.jsx`
+
+        ## Update the `console.log` with `telemetry` helper
+
+
+    ### Fixing Deletion Operation - `/visual-narrative-delete/${visual_id}/`
+
+        ** Updated backend `visual-narrative-delete` url:
+
+            ```
+            const res = await api.delete(`/visual-narrative-delete/${visual_id}/`, {
+                withCredentials: true,
+            });
+
+            ```
+
+        ** Updated Toast and Telemetry in the else block
+
+            ```
+            telemetry.error("Visual narrative deletion failed.", error);
+            Toast.fire({
+            icon: "error",
+            title: "Failed to delete visual. Please try again later.",
+            });
+
+            ```
+
+        ** Faild to delete `401 unauthorized` using `Docker run` but works in `yarn dev` because:
+
+            1. DEV app runs on localhost:5173, but Docker frontend runs on localhost.
+
+            2. Local storage auth state is origin-scoped, so token state from `5173` is not shared with localhost
+
+            3. The delete endpoint at `Index.jsx:308` call a protected API route, so if Authenticated is missing or stale on localhost, backend returns 401.
+
+            4. In dev mode, the `5173` origin has a valid token state, so delete succeeds.
+
+        ** Also check this secondary cause:
+
+            1. Access token can expire before delete click
+            2. Refresh might fail on localhost session, so delete request goes unauthenticated.
+
+        ** Quick debug:
+
+            1. In browser Network, open the failing delete request and verify Authorization header exists
+
+            2. Check if a token refresh right before delete is failing with 401
+
+            3. Check backend logs for the exact response detail on that delete request
+
+        ** Fast fix path:
+
+            1. On localhost Docker app, sign out then sign in again on localhost (not 5173)
+
+            2. Clear localhost site data once and retry
+
+            3. Keep using the interceptor flow in `useAxios.js`, but verify it has a valid access token before delete calls.
+
+        ✔️✔️ Working as expected.
+
+
+    ### Audit for `backend/utls.py`
+
+        ** Removed unwanted codes
+
+    ### Aduit Captcha Key at browswer localStorage:
+
+        **
+        ** Shows captcha `fallback_captcha_key` key instead of `VITE_CAPTCHA_VALIDATED_KEY` while running through Docker:
+
+            `fallback_captcha_key`
+            `fallback_captcha_key_EXPIRES`
+
+        ** Shows `VITE_CAPTCHA_VALIDATED_KEY` without running Docker
+
+            `captcha_validated_token`
+            `captcha_validated_token_EXPIRES`
+
+        ** Rootcause:
+
+            - This is due to the frontend Docker build is not receiving VITE_CAPTCHA_VALIDATED_KEY from the frontend environment configuration, causing Vite to use "fallback_captcha_key" during the build.
+
+            - Found multiple frontend files still hardcoding `fallback_captcha_key`, sp even one missing build var path will keep producing that key name.
+
+        ** Fix: Patching all of them to use `captcha_validated_token` as the default fallback to make behavior consistent
+
+            1. Docker Build / Compose Wiring
+
+                * Updated `frontend/Dockerfile`
+
+                    - Added build argument support for VITE_CAPTCHA_VALIDATED_KEY.
+                    - Passed VITE_SERVER_BASE_URL and VITE_CAPTCHA_VALIDATED_KEY into the Vite build command at build time:
+
+                        `RUN VITE_SERVER_BASE_URL="..." VITE_CAPTCHA_VALIDATED_KEY="..." yarn build`
+                    - This ensures Vite sees the value during compile.
+
+                ** Note: `Sensitive data should not be used in the ARG or ENV commands (Do not use ARG or ENV instructions for sensitive data (ARG "VITE_CAPTCHA_VALIDATED_KEY"))`
+
+                    - Ignore this, as for this specific variable, no meaningful prod security risk
+                    - Why:
+
+                        * Anything prefixed with `VITE_` is compiled into frontend JS and ppublicly visible in the browser anyway.
+
+                        * The value is a storage key name (`captcha_validated_token), not a credential.
+
+                        * The warning is a generic policy/linter rule triggered by names like KEY in ARG/ENV, not context-aware
+
+                    ✔️✔️ Follow these production pratice:
+
+                        * Keep using this value only as a non-secret identifier
+
+                        * Rename it to reduce false positives, for example `VITE_CAPTCHA_STORAGE_KEY` instead of `VITE_CAPTCHA_VALIDATED_KEY`.
+
+                        * Never put backend secrets in any `VITE_` variable
+
+                        * Keep secret values only on backend/server side (Docker secrets, env on backend container, vault, etc.)
+
+            2. Updated `docker-compose.yml`
+
+                * Frontend build args now include:
+
+                    `VITE_CAPTCHA_VALIDATED_KEY: ${VITE_CAPTCHA_VALIDATED_KEY:-captcha_validated_token}`
+
+                * This gives a stable defualt even if not present in compose interpolation scope
+
+            3. Frontend Captcha Key Fallback Standardization
+
+                * Updated to the following files:
+
+                    `auth.jsx`
+                    `Index.jsx`
+                    `StoryGeneratorPage.jsx`
+                    `ReGeneratePromptPage_v3.jsx`
+                    `NarrativeDetails.jsx`
+                    `EmailModel.jsx`
+                    `FeatureSlider.jsx`
+                    `useGenerateStoryCheckpoint.js`
+
+        ** Testing:
+
+            1. Stop and recreate frontend with a no-cache build `docker compose build --no-cache fronten` from the backend compose project
+
+            2. Clear browser site date for localhost (or delete only fallback_captcha_key and fallback_captcha_hey_EXPIRES)
+
+            3. Sing in again and verify only `captcha_validated_token` and `captcha_validated_token_EXPIRES`are used.
+
+            ✔️✔️ Working now as expected
+
+    ### Audit "Stored contents need tightening for production security".
+
+        AUTH_STORAGE_KEY = "bi_insights_auth"
+
+        ** Current behavior at localStorage:
+
+            ```
+            Key                 Value
+            bi_insights_auth:   {"user":{"id":109,"email":"register4@gmail.com","username":"register4","role":"customer","access_plan":"pro","profile":{"full_name":"Validator","image":"http://localhost/private-media/user_folder/col_balls.jpg","country":"India","about":"Frontend Application Tester and Customer"}},"accessToken":"xxxxxxxxx","refreshToken":"xxxxxxxxxxxx"}
+
+            ```
+
+        ** The string AUTH_STORAGE_KEY = "bi_insights_auth" is fine.
+        ** The secuirty concern is storing sensitive auth material like access token and refresh token in localStorage, becuase any success XSS can read and exfiltered it.
+
+        ** Follow this production checks:
+
+            1. Keep only non-sensitive UI state in localStorage, such as basic profile display data if needed.
+            2. Do not store refresh token in localStorage.
+            3. Prefer refresh token in HttpOnly Secure SameSite cookie.
+            4. Keep access token in memory only, or at most short-lived with strict rotation.
+            5. Clear auth state aggressively on logout, token refresh failure, and 401 loops.
+            6. Harden CSP and sanitize all user-influenced rendering paths to reduce XSS risk.
+
+        ** Following Improvement have made to the existing auth flow:
+
+            a. Updated `auth.jsx` to stop persiting access/refresh tokens in localStorage
+
+            b. Kept only user metadata under `AUTH_STORAGE_KEY`
+
+            C. Added a one-time migration in `auth.jsx` that automcatically strips legacy token fields if old data exists in `localStorage`.
+
+            d. Kept cookie-based refresh flow intact
+
+            e. Made refresh payload backward-compatible: if refresh token exists in memory it is sent otherwise it sends an empty body and relies on cookie refresh.
+
+        ** Security Impact:
+
+            a. `accessToken` and `refreshToken` are no longer stored in localStorage.
+
+            b. This removes the main XSS-exfiltered risk from persistd tokens.
+
+            c. `AUTH_STORAGE_KEY` name itself is not a security issue.
+
+        ** Adding this wont break legacy behavior:
+
+            a. Login/Logout/reducer logic remains the same
+            b. Existing interceptor behavior in `useAxios.js` still works with refreshed in-memory access tokens
+            c. Session rehydration now uses refresh cookie as source of truth, which matches the current architechture.
+
+        ** Quick Verfication steps:
+
+            1. Hard refresh browser and sing-in
+            2. Inspect localStorage key `bi_insights_auth`
+            3. Check it contains user data only, no accessToken/refreshToken
+            4. Check protected API call still work and token refresh still succeeds when access token expires.
+
+        ** Add a second hardening pass to remove unnecessary user profile persistence too and keep auth full memory _ cookie driven
+
+            ##### TODO:
+
+                `feat-security/hardening-browser-side-token-security #174`
+
+
+    ### Captcha Variable Audit
+
+        - Configured frontend:
+
+            ```
+            const ATTEMPT_LIMIT = 5;          // Hard stop for wrong answers
+            const REFRESH_LIMIT = 20;         // Max refreshes allowed in UI memory
+            const REFRESH_COOLDOWN_MS = 1000;  // 1-second delay between clicks
+
+            ```
+
+        - Configured backend:
+
+            ```
+            'captcha': '30/minute',
+
+            ```
+        ** The Math behinf this number number set up:
+
+            - Frontend allows a user to refresh 20 times, forcing a 1000ms (1 sec) cooldown between calls.
+
+                * The best-case Human scenerio: If a human user cliks refresh as fast as the UI allows (exactly every 1 sec) for 20 clicks, they will hit their frontend limit in exactly 20 seconds.
+
+                * The page Reload Factor: If that user gets frustrated, reloads the borwser tab (F5), and their frontend counter resets to 0, they might click refresh a few more times.
+
+                * The Buffer: Setting the backend to `'captcha': '30/minute'` gives a legitimate user a safety buffer of 10 extra requests to account for network delays, page reloads, or assets loading twice, while cutting down the bot attack surface by 50% (dropping from 60 to 30)
+
+            - Why You Should Not Go Any Lower Than 30
+
+                * If you try to lower the backend throttle to 20/minute (matching your frontend limit), your app will break for real users in production due to network latency.
+
+                    - The Race Condition: A user's browser sends a request, but the network lags. They click refresh again. The backend receives both requests almost simultaneously.
+
+                    - The Result: If set to 20, the backend counter will hit 20 before the frontend counter registers it. The backend will serve a harsh 429 Too Many Requests error to a user who thought they were following the rules.
+
+        ** Security Check:
+
+            # Ensure backend throttling library tracks this limit using a combination of IP Address + Session ID (or Request Path). If it tracks by IP alone, multiple real users sharing a public Wi-Fi network (like an office, university, or coffee shop) will collectively hit the 30/minute limit instantly and lock each other out.
+
+
+
+
+        - Fixed: bug/captcha-filling #178
+
+            # Uncaught TypeError: rs.log is not a function
+
+                `Index.jsx` -> updated from `telemetry.log` to `telemetry.error`:
+
+                    ```
+                    } else {
+                        // Verification failed, message handled by CaptchaCard
+                        telemetry.error("Captcha verification failed or no token received");
+                    }
+                    ```
+
+        - Updated CSS for captcha
+
+
+    ###
+    ###
+
+> Fixing Explicit Console Error (Login failed: {error: "Invalid credentials})
+
+    # This line is explicitly emitted by
+
+        `/Login.jsx`
+
+        ```
+        console.error("Login failed:", error.response?.data || error.message);
+        ```
+
+        - In production, printing error.response?.data exposes raw backend payloads, schema structures, internal validation keys, and potential exception details to anyone opening DevTools.
+
+    # Solution Trial for `Login.jsx`
+
+        - Since frontend uses Vite, use Vite’s built-in environment flag import.meta.env.DEV (which is true during yarn dev / npm run dev, and automatically false in production yarn build):
+
+        - Targeted Catch Block Update (around line 345):
+
+            ```
+            } catch (error) {
+                // 1. Only log technical backend error details in development
+                if (import.meta.env.DEV) {
+                    console.error("Login failed:", error.response?.data || error.message);
+                }
+
+                // 2. Safe, user-facing error message via Toast
+                // Prevents leaking internal exception details or backend schema to the user
+                let userMessage = "Invalid credentials. Please try again.";
+
+                if (error.response) {
+                    const status = error.response.status;
+                    if (status === 401) {
+                    userMessage = error.response.data?.error || "Invalid email or password.";
+                    } else if (status === 429) {
+                    userMessage = "Too many failed attempts. Please try again later.";
+                    } else if (status >= 500) {
+                    userMessage = "Server error. Please try again later.";
+                    } else {
+                    userMessage = error.response.data?.detail || error.response.data?.error || "Login failed.";
+                    }
+                } else if (error.request) {
+                    userMessage = "Unable to connect to the server. Please check your network.";
+                }
+
+                // Your existing Toast invocation
+                toast.error(userMessage);
+            }
+
+            ```
+
+        - Now the `Login failed: {error: 'Invalid credentials'}` is gone from brwoser console.
+
+            - However, the`POST https://biinsights.tech/... 401 (Unauthorized)` still show?
+
+                * This red line is not coming from your JavaScript code:
+
+                    `POST https://biinsights.tech/api/v1/user/auth/login/ 401 (Unauthorized)   index-DG0WTrAN.js:62`
+
+                *  It is emitted directly by the Browser Engine (Chrome / Firefox / Safari)
+
+                    - Whenever JavaScript makes an HTTP request (fetch or axios/XMLHttpRequest) that returns a 4xx or 5xx status code (like 401 Unauthorized, 404 Not Found, or 500 Server Error), the browser itself logs the failed HTTP call to the DevTools console.
+
+                    - JavaScript cannot intercept, hide, or suppress browser-level network logs. W3C browser security specifications intentionally prevent web applications from silencing network failures in Developer Tools.
+
+                🧐 Is this a security vulnerability?
+
+                    # No.
+
+                        - Network transparency: Anyone opening DevTools (F12) can already see every single request, URL, header, and status code in the Network tab. Hiding the URL in the Console would not hide it from someone inspecting network traffic.
+
+
+    #
+    #
+
+> Feature: Mobile Screenshot Paste Support in Story Generator/Regenerator#191
+
+    ### feat/mobile-screenshot-paste-support
+
+    ### Problem Statment: On `Desktop` "Drag and drop" makes total sense and it works but on `Mobile` phones don't have drag-and-drop from the OS, so changing single line on mobile makes the app feel native and intentional.
+
+    ### Objective:
+
+        # Desktop Users: No change on the current behavior experiece.
+
+            Snippet → Ctrl + V → Instant paste. No extra buttons, no visual noise.
+
+            So Desktop users will never see extra buttons or altered controls.
+
+        # Mobile Users: A subtle, touch-friendly `[ 📋 Paste Screenshot ]` pill that allows `1-tap` pasting from the mobile clipboard navigating photo menus.
+
+
+    ### Note: Currently, tap to paste is working for the `Prompt` input filed for image and text content. If pasted content is an image, then the image will gets automatically loaded to the `Screenshot` input filed and user can see the image. On the other hand, if the pasted content is text then it apear in the input prompt field only. This works as expected.
+
+
+    ### Solution HLD:
+
+        ** Using standard responsive media queries `(@media (max-width: 768px) or @media (hover: none))`, we show the mobile button strictly on mobile/touch screens and keep it completely hidden on Desktop.
+
+            ┌─────────────────────────────────────────────────────────────┐
+            │  DESKTOP VIEW (Width > 768px)                               │
+            │  Identical to the current screenshot — zero visual change!  │
+            │                                                             │
+            │                            📷                               |
+            │                 Upload your screenshot                      │
+            │   Paste a screenshot, drag and drop an image here,          │
+            │                      or click to browse.                    │
+            │           Supported: JPG, PNG, WEBP, GIF · Max 5MB          │
+            └─────────────────────────────────────────────────────────────┘
+                                        ▲
+                                        │ Uses @media (max-width: 768px)
+                                        ▼
+            ┌─────────────────────────────────────────────────────────────┐
+            │  MOBILE VIEW (Width ≤ 768px)                                │
+            │  Optimized for touch with 1-tap paste                       │
+            │                                                             │
+            │                            📷                               │
+            │                 Upload your screenshot                      │
+            │               Tap to browse or paste below                  │
+            │                                                             │
+            │                  [ 📋 Paste Screenshot ]                    │
+            │                                                             │
+            │           Supported: JPG, PNG, WEBP, GIF · Max 5MB          │
+            └─────────────────────────────────────────────────────────────┘
+
+    ### Upgraded the following changes to the `StoryGeneratorPage.jsx`
+
+        * Updated the Mobile Buttons
+        * Updated the custom.css for clean and Mobile Spacing
+        * Add Smart Gallery Fallback in handleMobileClipboardPaste [If a user still clicks "Paste Screenshot" without a copied image, offer to open the gallery for them immediately:]
+
+
+    ### Expected Result:
+
+        1. Clear visual choices: Users wanting to pick from photos see 📁 Browse Photos right in front of them and tap it directly.
+        2. Users who copied a screenshot: Tap 📋 Paste Screenshot for instant 1-tap pasting.
+        3. Mistake recovery: If anyone taps Paste by mistake without an image, tapping OK immediately opens their photos without requiring them to start over.
+
+> Fixes UI Bug --> text box contains a horizontal scrollbar at the bottom @Story Details
+
+    ## Issue:
+
+        - text box contains a horizontal scrollbar at the bottom,  it indicates that the text field is constrained or has formatting issues that prevent the text from wrapping naturally to the next line.
+
+    ## Fixed: `@editSelectedContent.jsx` and `custom.css`
+
+        ✔️ The fix is in the shared card and should cover the original story block in Narrative detail without touching the edit/save behavior.
+
+        # What changed functionally:
+
+            ✔️ normal paragraphs, list items, and blockquotes now wrap naturally
+            ✔️ pre/code content inside this card is allowed to wrap instead of overflowing horizontally
+            ✔️ the hidden markdown render used for copy-to-clipboard keeps the same scoped class, so copy behavior stays consistent
+
+    ## Issue: Horizontal scrollbar `edit-mode` preview
+
+        ⚠️ In the edit-mode, the text starts with ```, which Markdown interprets as a code block. Most markdown editors render code blocks with horizontal scroll by default, so the preview pane shows that scrollbar.
+
+        ✔️ Fixed:
+
+            - updated custom.css to force wrap in markdown preview pre/code blocks inside the in-place editor
+            - this removes horizontal scrolling in edit preview for long lines while keeping existing editing/saving behavior unchanged
+
+    ✔️✔️ Now we have:
+
+        ** No prose wraps
+        ** accidental code-fence content is still rendered as code, but it wraps instead of forcing a horizontal bar
+
+> Fixes Uploaded Profile Picture Not Display Issue:
+
+    ## Root cause:
+
+        - The avatar file is stored under private media, but access control only allowed files lined to Visual/VisualInage records. Profile avatar files in `user_folder` were being denied, so the image URL existed but could not be served.
+
+    ## Fix:
+
+        1. Backend private-media authorization
+
+            - Added an explicit allow path for the logged-in user's own profile image in `views.py:3682`
+
+            - Note: This is inside `views.py:3643` `SetupProtectedMediaServerDownload_View`, so profile avatars can be sarved while keeping traversal and ownership protected intact
+
+            - Code snippet:
+
+                ```
+                # Allow users to fetch their own profile avatar from private media.
+
+                    profile_image_name = ""
+                    if hasattr(request.user, "profile") and request.user.profile.image:
+                        profile_image_name = request.user.profile.image.name.replace("\\", "/")
+
+                    if profile_image_name and relative_storage_path == profile_image_name:
+                        visual = None
+                    else:
+                        visual = (
+                            api_models.Visual.objects.filter(
+                                user=request.user,
+                                screenshot__exact=relative_storage_path,
+                            )
+                            .select_related("user")
+                            .first()
+                        )
+                ```
+
+        2. Frontend avatar URL normalization
+
+            - Added URL normalization in `Profile.jsx:29` so relative paths still resolve correctly against API base URL
+            - Uploaded img source to use the normalized URL in `Profile.jsx:181`
+
+
+    ##
+
+> Applied same 'timeframe` selection to Metered Usage Table rows before pagination
+
+    ✔️✔️ Implemented: the Metered usage table now applies the selected timeframe filter before pagination, so it stays aligned with the line chart behavior.
+
+        # Changes made:
+
+            ✔️ Added a memoized timeframe filter for table rows in Usage.jsx.
+            ✔️ Time windows supported: current month, last 7 days, last 30 days, last 90 days, all time.
+            ✔️ Row date source uses last_used_at with fallback to initial_story_created_at.
+            ✔️ Pagination now uses the filtered row list (page count and paged rows both updated).
+            ✔️ Footer pagination visibility now depends on filtered rows (not raw rows).

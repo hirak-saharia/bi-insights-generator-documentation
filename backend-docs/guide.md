@@ -3290,3 +3290,1423 @@
 
     - FORGOT PASSWORD | Passord Change API VIEW ----------------------------
         - Please follow auth_documentation.md
+
+
+    -
+    -
+
+> feat/sendgrid-to-google-smtp---------------------------------------
+
+    ** Step1:**
+
+        ## Configured Hardended Google SMTP in `settings.py`:
+
+            - Configured EMAIL_HOST = 'smtp.gmail.com', EMAIL_PORT = 587, EMAIL_USE_TLS = True, EMAIL_USE_SSL = False.
+
+            - Added EMAIL_TIMEOUT = 10 to prevent worker thread hangs during network hiccups.
+
+            - Wired EMAIL_HOST_PASSWORD = get_secret('email_host_password', 'EMAIL_HOST_PASSWORD') to pull securely from Docker secrets in production or .env in development.
+
+            - Removed conflicting Anymail / Brevo configuration and cleaned up INSTALLED_APPS.
+
+        ## Update Docker Compose (`docker-compose.yml`):
+
+            - Removed obsolute `sendgrid_api_key` and retained `email_host_password` secret.
+
+        ## Update Environment Files (`.env & .env.prod`):
+
+            - Added Google SMTP environment variables and updated `EMAIL_HOST_USER` and `DEFAULT_FROM_EMAIL`
+
+        ## Cleaned Dependencies (`requirements.txt`):
+
+            - Removed `django-anymail[brevo]` dependencies
+
+
+    ** Step2: Add Google 16-Character App Password:
+
+        1. In your Google Account, enable 2-Step Verification and go to Security -> App Passwords.
+        2. Create an App Password for BI Insights Backend and copy the 16-character passcode.
+        3. For Docker production, place the 16-character passcode in ./secrets/email_host_password.txt.
+        4. For local dev, set EMAIL_HOST_PASSWORD=your16charcode in .env.
+
+
+    ** Step3: Pointing to the actual domain server
+
+        ==================================================
+
+        GENERATED RESET LINK BELOW:
+
+        http://localhost:5173/create-new-password?action=verify-reset&email=sahariazone@gmail.com&otp=748660&uuidb64=MTA1
+
+        ==================================================
+
+
+        Email sent to sahariazone@gmail.com with link:http://localhost:5173/create-new-password?action=verify-reset&email=sahariazone@gmail.com&otp=748660&uuidb64=MTA1
+
+        - Update Settingss & Environment Files:
+
+            `settings.py`:
+
+                ```
+                FRONTEND_URL = os.getenv(
+                    'FRONTEND_URL',
+                    'https://biinsights.tech' if IS_PRODUCTION else 'http://localhost'
+                ).rstrip('/')
+
+                ```
+
+            `.env`:
+                : FRONTEND_URL=http://localhost
+
+            `.env.prod`
+
+                : FRONTEND_URL=https://biinsights.tech
+
+        - userauths/views.py/ResetPasswordVerifyEmailView_v2:
+
+            - Replace the hardcoded string with the following approach (Clean Format String)
+
+            ```
+            link = f"{settings.FRONTEND_URL}/create-new-password?action=verify-reset&email={user.email}&otp={user.otp}&uuidb64={uuidb64}"
+
+            ```
+        - ResetPasswordVerifyEmailView:
+
+            ```
+            link = f"{settings.FRONTEND_URL}/create-new-password/?otp={user.otp}&uuidb64={uuidb64}"
+            logger.info(f"Password reset link generated and emailed to User: {user}")
+
+            ```
+
+
+    ### Bug fixes @`auth.jsx`:
+
+        Fixes this:
+
+        ✅ No frontend console.error
+
+        ✅ No backend 401 Unauthorized spam for anonymous users
+
+        ✅ Logged-in users stay logged in after browser refresh
+
+        ✅ No changes to legacy backend refresh/logout behavior
+
+        ✅ No need for an extra hasSession localStorage key
+
+
+        ** Updated code:
+
+            ```
+                } catch (error) {
+                    // If the backend cannot rehydrate, keep the previously persisted session if
+                    // it exists; otherwise fall back to a clean unauthenticated state.
+                    if (error.response?.status === 401) {
+                    dispatch({ type: "AUTH_INITIALIZED" });
+                    // User isn't logged in yet
+                    return;
+                    }
+                    console.error(error);
+                // refreshSession();
+                // User not logged in -> Page refresh ->
+                const persistedAuth = readPersistedAuth();
+                if (persistedAuth) {
+                refreshSession();
+                } else {
+                dispatch({ type: "AUTH_INITIALIZED" });
+                dispatch({ type: "STOP_LOADING" });
+                }
+            }, []);
+
+            ```
+        Before:
+
+        ```
+            User not logged in
+            ↓
+            Page refresh
+            ↓
+            refreshSession() called
+            ↓
+            No refresh cookie
+            ↓
+            401 Unauthorized
+
+        ```
+
+        Now:
+
+        ```
+        User not logged in
+        ↓
+        readPersistedAuth() = null
+        ↓
+        refreshSession() not called
+        ↓
+        No 401
+
+        ```
+        And for a logged-in user:
+
+        ```
+        User logged in
+        ↓
+        Persisted auth exists
+        ↓
+        Page refresh
+        ↓
+        refreshSession() called
+        ↓
+        Cookie exists
+        ↓
+        Access token renewed
+        ↓
+        User remains logged in
+
+        ```
+
+    ### Updated template logo `password_reset.html`:
+
+        ```
+        <img src="{{ FRONTEND_URL|default:'https://biinsights.tech' }}/logo.png"
+        alt="bi-Insights Logo"
+        height="38"
+        style="height: 38px; display: block;">
+
+        ```
+
+    ### Troubleshooting while deploying the latest changes to prod vps:
+
+        ```
+        getting
+        Email failed to send to sahariazone@gmail.com: Connection unexpectedly closed
+        bi-insights-backend-prod  | Password reset link generated successfully for User: xxxxxx@gmail.com
+        bi-insights-backend-prod  | POST /api/v1/user/password-reset/ status=200
+
+        ```
+        ** Root cause:
+            - Updated the `/secrets/email_host_password.txt` but never update the `.env.prod` file and this why error occured
+            - So, after updating the latest spcific changes to `.env.prod` file as it works as expected.
+            - Note: command to be use- `nanao secrets/.env.prod` and copy the specific line from the local .env.prod and paste, save, close.
+
+        ** We ran the following diagnostic test inside the container:
+
+            `docker compose --env-file .env.prod exec backend python test_smtp.py sahariazone@gmail.com`
+
+                - This will run directly inside the container and show us:
+
+                    What IP address the container resolves smtp.gmail.com to (IPv4 vs IPv6).
+                    If the container can reach port 587.
+                    The exact handshake or authentication error.
+
+            - Ensure EMAIL_USE_SSL is set to True (Must be False on 587)
+
+                - On port 587, Gmail expects a plain connection first, then upgrades with STARTTLS. If EMAIL_USE_SSL is True, Django tries to send an SSL handshake immediately, and Gmail instantly closes the connection. Make sure your .env.prod on the VPS has:
+
+                    ```
+                    EMAIL_PORT=587
+                    EMAIL_USE_TLS=True
+                    EMAIL_USE_SSL=False
+                    EMAIL_TIMEOUT=20
+                    ```
+
+            - Check if your VPS Provider is Blocking Outbound SMTP
+
+                - Almost all cloud VPS providers (DigitalOcean, AWS EC2, Linode, Hetzner, Vultr, Oracle Cloud) block outbound mail ports (25, 465, 587) by default on all new accounts to prevent spam.
+                - Run this quick test directly on the vps terminal:
+
+                    ```
+                    # Test port 587:
+                    curl -v telnet://smtp.gmail.com:587
+
+                    # Test port 465:
+                    curl -v telnet://smtp.gmail.com:465
+
+                    ```
+
+                    ✔️ If it connects (you see Connected to smtp.gmail.com and 220 smtp.gmail.com ...): The port is open! The issue was just Port 587 vs 465 SSL.
+                    ❌ If it hangs (times out) or says Connection refused / Connection closed: Your VPS provider's firewall is blocking outbound email traffic.
+                    Resolution: Open a support ticket with your VPS provider asking: "Please unblock outbound SMTP ports (587 and 465) for transactional emails." They will enable it for your account.
+
+            - Check for IPv6 Glitch on the VPS
+
+                - If your VPS has IPv6 enabled, Linux will try connecting to Gmail's IPv6 address first. If your VPS has no active IPv6 gateway, Gmail drops the connection.
+
+                    ```
+                    curl -4 -v telnet://smtp.gmail.com:587
+                    ```
+
+    ### Correct Sequence of Commands on VPS to deploy the latest changes
+
+        ```
+        # 1. Pull the latest code and templates
+        git pull
+
+        # 2. Validate the PRODUCTION compose configuration (must include --env-file .env.prod)
+        docker compose --env-file .env.prod config
+
+        # 3. Build and restart backend and frontend together
+        docker compose --env-file .env.prod up -d --build backend frontend
+
+        # (Optional) Or rebuild all services including nginx:
+        # docker compose --env-file .env.prod up -d --build
+
+        ```
+
+> Fixing Browsable Renderer API Interface in Producton:
+
+    ### Observation regarding (biinsights.tech/api/v1/user/auth/login/):
+
+        - Visiting the endpoint in a browser showed the Django REST Framework Browsable API interface ("Login View V3", docstrings, and headers). When you are ready to harden production settings in Django, you can disable the browsable renderer in production so that direct browser visits return only clean JSON:
+
+            ```
+            # In production settings.py:
+            REST_FRAMEWORK = {
+                'DEFAULT_RENDERER_CLASSES': [
+                    'rest_framework.renderers.JSONRenderer',
+                ],
+            }
+
+            ```
+
+        - We can confirm that
+
+            ✔️ Direct browser visits (GET) get rejected with clean JSON.
+            ✔️ Legitimate frontend login submissions (POST from React with credentials) are processed properly.
+
+
+    -
+    -
+    -
+
+> feat/security-hardening-upload-screenshots:
+
+    ✔️ Magic-bytes file validation and private-media traversal protection are in place.
+    ⚠️ Missing for full hardening: decompression-bomb checks, UUID filename strategy, and stricter backend prompt input controls.
+
+    # HARDENING PATCH IMPLEMENTATION FOCUSED:
+
+        1. UUID-based upload filename callable for all image fields.
+
+        2. Pillow verify + max pixel dimensions + max megapixels in validate_uploaded_image.
+
+        3. Backend prompt constraints (max length, basic normalization, optional suspicious-pattern flagging) for follow-up and generation serializers.
+
+        4. Frontend/backend MIME alignment (remove GIF and image/* mismatch).
+
+    ✅ Point 1 review: SVG/XSS hardening is in place
+
+        - Files updated without breaking core legacy image flow
+
+            `serializer.py => def validate_uploaded_image(uploaded_file):`
+            `StoryGeneratorPage.jsx => getUploadValidationError` helper function
+            `ReGeneratePromptPage_v3.jsx => getUploadValidationError` helper function
+
+        - Why this preserves legacy bahavior:
+
+            * It does not block the supported image set already in use: JPEG, PNG, WEBP, GIF
+            * It blocks SVG by both:
+                - filename check
+                - content-type/signature check
+            * This avoids the common bypass where a file is named something harmless but actually contains SVG/XML payloads
+
+
+
+        # Regression Test coverage in `backend/api/Tests.py`:
+
+            `python manage.py test api.tests.UploadSecurityTests`
+
+            - Using Docker Compose:
+                - Check first service names for the compose file
+
+                    `docker compose config --services`
+
+                - Rebuild the backend
+
+                    `docker compose build --no-cache backend`
+
+                - Stop the old container
+
+                    `docker compose down`
+
+                - Start the container fresh
+
+                    `dokcker compose up -d`
+
+                - Run just the SVG regression test in Docker
+
+                    `docker compose exec backend python manage.py test api.tests.UploadSecurityTests`
+
+    ✅ Point 2 Add the Pillow validation:
+
+        ## Objective:
+
+            - The safest insertion point is inside `serializer.py`, directly inside `validate_uploaded_image(uploaded_file)`, immediately after the MIME/type checks and before the final `return uploaded_file`.
+
+            - This keeps the current flow intact:
+
+                ✔️ size check
+                ✔️ SVG filename rejection
+                ✔️ magic-byte + MIME validation
+                ✔️ Pillow decode/size validation
+                ✔️ return only if all checks pass
+
+        ## Pillow-based image validation section added in the `validate_uploaded_image`
+
+
+        ## Add corresponding Django settings
+
+            - In `settings.py`, right after `PRIVATE_MEDIA_ALLOWED_MIME_TYPES`, add:
+
+                ```
+                PRIVATE_MEDIA_MAX_IMAGE_PIXELS = int(os.getenv("PRIVATE_MEDIA_MAX_IMAGE_PIXELS", "16000000"))
+                PRIVATE_MEDIA_MAX_IMAGE_WIDTH = int(os.getenv("PRIVATE_MEDIA_MAX_IMAGE_WIDTH", "4096"))
+                PRIVATE_MEDIA_MAX_IMAGE_HEIGHT = int(os.getenv("PRIVATE_MEDIA_MAX_IMAGE_HEIGHT", "4096"))
+
+                ```
+
+            - This is the right place because it is the final gate before the upload is accepted. It avoids:
+
+                ✔️ oversized files
+                ✔️ malformed files
+                ✔️ spoofed SVG names
+                ✔️ decompression bombs / absured dimensions
+                ✔️ hidden oversized images that pass magic-byte checks
+
+        ## Regression Test:
+
+            ✔️ rejects images above the megapixel cap
+            ✔️ rejects images above the configured width/height cap
+
+                ```
+                class UploadSecurityTests(TestCase):
+                def test_rejects_svg_extension_even_when_bytes_look_like_png(self):
+                    ...
+
+                ```
+
+            # To run it in Docker:
+
+                `docker compose exec backend python manage.py test api.tests.UploadSecurityTests`
+
+                To run single test-----
+
+                    `docker compose exec backend python manage.py test api.tests.UploadSecurityTests.test_rejects_images_that_exceed_max_pixels`
+                    `docker compose exec backend python manage.py test api.tests.UploadSecurityTests.test_rejects_images_that_exceed_max_dimensions`
+
+
+    ✅ Point 3: Backend prompt constraints
+
+        ## The cleanest place is in `serializer.py`, right after `validate_uploaded_image()` and before the serializer classes that accept user text
+
+        ## This provides reusable rule for:
+
+            ✔️ prompt length
+            ✔️ whitespace normalization
+            ✔️ suspicious HTML/script payload detection
+            ✔️ consistent validation access story generation and follow-up flows
+
+        ## Why this validation invoke is correct
+            - This belongs in `serializer.py` because the backend already centralizes:
+
+                ✔️ upload validation
+                ✔️ request normalization
+                ✔️ schema enforcement
+
+            - By validation here:
+
+                ✔️✔️ the request fails before it reaches model logic
+                ✔️✔️ the same rule applies to all prompt-bearing endpoint
+                ✔️✔️ we avoid repeated as hoc checks in views.
+
+
+        ## Steps:
+
+            1) Add the shared prompt validator
+                - Insert `normalize_prompt_text(value, *, field_name="prompt", max_length=2000)` under `validate_upload_image() in `serialize.py`
+
+                ✔️ This keeps the logic centralized and easy to reuse
+
+
+            2) Attach it to the actual prompt fields
+
+                - Add the validation method inside the the following serializers:
+
+                    ✔️ @StoryGenerationSerializer - this is the main story-generation input.
+
+                        ```
+                        def validate_prompt(self, value):
+                            return normalized_prompt_text(value, field_name="prompt", max_length=2000)
+
+                        ```
+
+                    ✔️ @FollowUpQuestionSerializer - For follow-up questions
+
+                        ```
+                        def validate_follow_up_question(self, value):
+                            return normalized_prompt_text(value, field_name="follow_up_question", max_length=500)
+
+                        ```
+
+                    ✔️ @FollowUpGenerateSerializer - For Follow-up generation payloads:
+
+                        ```
+                        def validate_follow_up_question(self, value):
+                            return normalized_prompt_text(value, field_name="follow_up_question", max_length=500)
+
+                        ```
+
+
+                    ✔️ @RegenerateContextSerializer - For this one also accepts a prompt that needs to be validated
+
+                        ```
+                        def validate_prompt(self, value):
+                            return normalized_prompt_text(value, field_name="prompt", max_length=2000)
+
+                        ```
+
+
+            3) Optional upgrade
+
+                - To keep a stricter second stage later, add:
+
+                    `MAX_PROMPT_CHARS` to `settings.py`
+                    USE `getatt(settings, "MAX_PROMPT_CHARS", 2000) inside the helper
+
+                    Example:
+
+                        # in backend/backend/settings.py
+
+                            `MAX_PROMPT_CHARS = int(os.getenv("MAX_PROMPT_CHARS", "2000"))`
+                            `MAX_FOLLOWUP_QUESTION_CHARS = int(os.getenv("MAX_FOLLOWUP_QUESTION_CHARS", "500"))`
+
+                            The the helper becomes:
+
+                                `max_length = getattr(settings, "MAX_PROMPT_CHARS", 2000)
+
+
+            4) Pillow-focused Regression Testing under `UploadSecurityTests:
+
+                # This new coverage now checks:
+                    ✔️ valid image exactly at the configured width/height and megapxel boundary is accepted
+                    ✔️ image above the megapixel limit is rejected
+                    ✔️ image above the max width is rejected
+                    ✔️ image above the max height is rejected
+                    ✔️ corrupted PNG bytes that still look like PNG by signature are rejected
+                    ✔️ the existing spoofed SVG filename regression remains in place
+                    ✔️ Also added a small helper in that same test class to generate uploaded images consistently, and the boundary/overflow checks use `override_settings` so the tests stay small and fast instead of building huge images.
+
+                `docker compose exec backend python manage.py test api.tests.UploadSecurityTests`
+
+
+
+    ✅ Point 3: Frontend/backend MIME alignment (remove GIF and image/* mismatch)
+
+        ## Updated only the two upload pages that still drift from the backend policy:
+
+            ✔️ remove GIF from the shared allowlist,
+            ✔️ change the browser accept filter to explicit MIME types,
+            ✔️ and fix the user-facing messages so they no longer promise GIF support.
+
+        ## Updated `StoryGeneratorPage.jsx`
+
+            ✔️ The MIME policy is now aligned in the active upload surfaces.
+
+        ## Updated `StoryGeneratorPage.jsx` and `ReGeneratorPromptPage_v3.jsx`
+
+            ✔️ to remove GIF from the frontend allowlist, replace accept="image/*" with an explicit image/jpeg,image/png,image/webp filter, and fix the validation messages so they no longer advertise GIF support.
+
+            ✔️ The backend was already aligned in `settings.py` with `PRIVATE_MEDIA_ALLOWED_MIME_TYPES = image/jpeg,image/png,image/webp`, so no backend MIME change was needed.
+
+> feat/security-stronger-server-side image-validation-Profile-Picture #202
+
+    ## Stronger server-side image validation and less predictable stored filenames
+
+        # Current Set up: Secure enough for controlled deployment, bu not production-grade yet
+
+            - Private media is not publicly exposed via Django static service in urls.py:29
+            - Avatar access now goes through authenticated protected-media flow in views.py:3643
+            - The frontend no longer depends on unauthenticated img requests for protected media in Profile.jsx
+            - Tokens are not being persisted in localStorage in auth.jsx:13, which is better than many SPA implementations
+
+        Make these hardening pass:
+
+        1. Add Pillow validation for real image decode and dimension caps.
+        2. Randomize avatar filenames/storage paths.
+        3. Clean up the private-media authorization branch into a more explicit policy.
+
+
+    ## Implemented the first hardening pass without changing the profile response shape or frontend contract.
+
+        ✔️ Changes made:
+
+            # Stronger server-side image validation in `views.py`
+
+                ✔️ The profile upload endpoint now reuses existing shared Pillow-based validator from the API layer instead of checking file headers, that adds:
+
+                    * size enforcement from settings
+                    * SVG rejection
+                    * real image decode verification
+                    * pixel count limit
+                    * width and height limit
+
+                ✔️ Less predictable stored filenames in `backend/userauths/models.py`
+
+                    * New profile avatars now save through a randomized `upload_to` function using a UUID-based filename under `user_folder/`. Existing code that reads `profile.image.url` or `profile.image.name` still works the same
+
+                ✔️ Migration added in `0008_alter_profile_image.py`
+
+                    * This keeps Django model state aligned with the new randomized upload path
+
+
+    ## Configure the codes changes
+
+        * If containers are already running from the backend folder use:
+
+            `docker compose exec backend python manage.py migrate`
+
+        * Rebuild the backend:
+
+            `docker compose build --no-cache backen`
+
+
+    ## Add safe old-avater cleanup with default-image protection and post-commit deletion
+
+        ✔️ Added:
+
+            * Safe deletion helper in views.py that skips empty names and skips default_user.jpg.
+            * Previous avatar filename capture before assigning a new upload in views.py.
+            * Post-commit cleanup using transaction.on_commit in views.py, so deletion happens only after a successful DB save.
+            *Storage-aware delete via default_storage in views.py, which is compatible with your current storage backend.
+
+
+    ##
+
+> feat/generate-story-or-follow-up-with-real-time-data-comparison
+
+    ## All planning artifacts are documented @backend/_implementation_docs:
+
+        📑 Master Architectural Plan:
+            ✔️ real_time_data_comparison_plan.md
+
+        🔬 Phase 2 Specification (Analytics & Intent Router):
+            ✔️ phase_2_analytical_comparison_spec.md
+
+        🎨 Phase 4 Specification (Frontend Financial Cockpit UI):
+            ✔️ phase_4_frontend_cockpit_spec.md
+
+
+    ## Key Highlights & How It Addresses the Problem Statments as per the screenshots
+
+        1. Eliminating the Screenshot 1 Limitation
+
+            ⚠️ The Problem: User Prompt "Why Silver is up today compared to yesterday trading" caused the model to say:
+
+                ```
+                 "While the chart clearly shows that the stock is up by 3.00% today, the specific underlying reasons why it has risen (...) are not discernible from the provided image".
+
+                ```
+            ✔️ The Fix: We introduce a Hybrid Grounding Engine (backend/api/services/grounding_service.py):
+
+                * Employes Gemini Search Grounding `(google.genai SDK with tools=[{"google_search": {}}])` specifically targeting trusted financial portals (Groww, Agel One, Moneycontrol, Yahoo Finance).
+
+                * Conbines this with Yahoo Finance API and financial RSS feeds plus a `15-minute session cache` for instant lookups and redundency.
+
+                * Injects real-time newes headings, publication dates, and macroeconomic catalysts into `context_builder.py`.
+
+
+        2. Delivering Screenshot 2's Power with your own Custom UI
+
+            ©️ Rather than a generic Google Gemini clone, we desinged the Dual-Perspective Financial Cockpit:
+
+                A) Top Strip — Session Delta Matrix:
+
+                    ```
+                    $$\text{Yesterday Close (₹207.35)} \longrightarrow \text{Open Gap (+1.34%)} \longrightarrow \text{Intraday Range} \longrightarrow \text{Current Price (₹213.57, +3.00%)}$$ Along with a volume conviction meter (e.g. 1.45x 10-day avg volume · High Conviction).
+
+                    ```
+
+                B) Left Colume — Casual Synthesis & Macro Drivers:
+
+                    * Executive Answer: 1-2 sentence direct explanation of the move
+
+                    * Macro Breakdown: Bulleted drivers (geopolitical safe-heaven demand, supply chain strains, domestic Indian ETF premiums).
+
+                    * Chart Technical Reconciler: Reconciling the news chart price action (e.g., how the news triggered the gap-up at open).
+
+                C) Right Column — Interactive Source Reader:
+
+                    * Interactive cards showing articles from Groww, Angel One, Moneycontrol, and Yahoo Finance.
+
+                    * Hovering over any source card highlights the corresponding bullet point in the narrative.
+
+                D) Bottom Bar — Proactive Exploration Chips:
+
+                    * One-click chips (e.g., [Check MCX Spot Futures], [Compare with GOLDBEES], [Examine Volume Anomaly]).
+
+    ## Projected Phased Implmentation Roadmap
+
+        | Step      | Scope                         | Key Deliverables                                           |
+        | --------- | ----------------------------- | ---------------------------------------------------------- |
+        | Step 1    | Backend Groundging & Routing  | Implement `grounding_service.py` & add `catalyst_comparison` intent to `intent_router.py` |
+        | Step 2    | Analytical Comparison Engine  | Implement `comparison_service.py` (calculating gap % momentum, volume conviction) & update `context_builder.py` |
+        | Step 3    | Prompt Synthesis & API Contracts  | Update `utils.py` with dual-track financial prompt and structured JSON serializers    |
+        | Step 4    | Frontend Financial Cockpit UI | Build `FinancialCockpit.jsx` with the Delta Matrix strip, Casual Synthesis, Source Radar, and Action Chips    |
+        | Steo 5    | Testing & Validation          | Unit tests with mocked search and end-to-end testing with the `SILVERBEES` sample |
+
+
+    ## Two more most essential lyers to be integrated:
+
+        1. Data Source Abstraction & Caching Layer
+
+            🔑 To eliminate vendor lock-in, decouple providers, and maintain sub-second response times, we introduce a pluggable provider contract backend by a multi-tier cache:
+
+                ```
+                    [Intent Router] ➔ [Data Source Orchestrator]
+                                             │
+                            ┌────────────────┴────────────────┐
+                            ▼                                 ▼
+                    [L1 In-Memory / LRU]              [L2 Redis Cache (SWR + Circuit Breaker)]
+                    • Current turn / thread           • News TTL: 15–30 mins
+                                                        • Quote TTL: 60s
+                                                            │ (Cache Miss / Stale)
+                                                            ▼
+                                            ┌─────────────────────────────────┐
+                                            │   BaseFinancialDataProvider     │
+                                            ├─────────────────────────────────┤
+                                            │ • GeminiSearchGroundingAdapter  │
+                                            │ • YahooFinanceAdapter           │
+                                            │ • FinancialRssAdapter(Groww etc)│
+                                            │ • MockProvider (Unit Testing)   │
+                                            └─────────────────────────────────┘
+
+                ```
+
+            ** Key Highlights:
+
+                A) `BaseFinancialDataProvider` Contract `(backend/api/services/providers/base.py)`:
+
+                    ✔️ Standardizes `fetch_catalyst_news(symbol, query, target_publishers)` and `is_healthy()` across all data sources.
+                    ✔️ Enables swapping or adding new providers (e.g., Zerodha Kite, AlphaVantage, direct NSE/BSE srappers) without changing pipeline code.
+
+                B) Strategy & Fallback Orchastrator:
+
+                    ✔️ Primary: Gemini Search Grounding targeted at India Financial domains (Grow, Angel One, Moneycontrol, Yahoo Finance)
+                    ✔️ Fallback 1: Yahoo Finance ticker news & RSS feeds.
+                    ✔️ Fallback 2: Graceful degradation to pure quantitative delta matrix if all external news APIs time out.
+
+                C) Multi-Tier Caching & Reliability:
+
+                    ✔️ Stale-While-Revalidate (SWR): Returns slightly stale cached news (< 200ms UI render) while triggering an asynchronous background refresh.
+                    ✔️ Circuit Breaker: Automatically trips after 3 consecutive search API timeout, rerouting to the cached/RSS fallback for 120s to protect user responsiveness.
+
+
+        2. Observability & AI Evaluation Layer
+
+            🔭 Financial reasoning requires strict factual accuracy and zero hallucination. This layer operates in real-time during generation and offline as a quality regression test suite:
+
+                ```
+                    [Prompt Engine Output]
+                            │
+                            ▼
+                    ┌────────────────────────────────────────────────────────┐
+                    │             Real-Time Evaluation Guardrails            │
+                    ├────────────────────────────────────────────────────────┤
+                    │ 1. Deterministic Numeric Reconciler                    │
+                    │    • Regex extracts all ₹ and % figures from narrative │
+                    │    • Asserts 100% match with live comparison matrix    │
+                    │    • Auto-corrects or flags discrepancies              │
+                    ├────────────────────────────────────────────────────────┤
+                    │ 2. Citation Faithfulness & Grounding Scorer            │
+                    │    • Verifies claims tagged with [Source] against the  │
+                    │      article's text snippet (Faithfulness Score ≥ 0.85)│
+                    ├────────────────────────────────────────────────────────┤
+                    │ 3. Compliance & Disclaimer Guardrail                   │
+                    │    • Injects standard statutory informational notices  │
+                    │    • Strictly prohibits unsolicited Buy/Sell commands  │
+                    └────────────────────────────────────────────────────────┘
+                            │
+                            ▼
+                    [Telemetry Tracing] ➔ Latency breakdown (OCR vs Search vs LLM TTFT) + Token/Cost Accounting
+
+
+                ```
+
+            ** Key Highlights:
+
+                A) Deterministic Numeric Reconciler `(numeric_reconciler.py)`:
+
+                    ✔️ Eliminate LLM math/sign hallucination (e.g., inveting $+3.00%$ to $-3.00%$, or misqouting the previous close of ₹207.35).
+
+                B) End-to-End Tracing & Telemetry `(telemetry.py)`:
+
+                    ✔️ Records `trace_id`, pipeline latency breakdown `(ocr_ms, grounding_ms, llm_time_to_first_token_ms)`, token economics against `MONTHLY_TOKEN_LIMIT`, and cache hit rates.
+
+                C) Golden Evaluation Benchmark `(eval_suite)`:
+
+                    ✔️ Automated test suite covering the `SILVEBESS` test case (geopolitical save-heaven rally), earnings gap-downs, commoditiy spikes, and low-volume drift days.
+
+                    ✔️ Assets `Casual Explantion Rate $\ge 98%$` (ensuring the model never apologizes for missing reasons when news exists) and `Numeric Accuracy Rate $= 100%$.
+
+
+
+    ## Phase 4 (Frontend Financial Cockpit UI & Components)
+
+        🔑 Highlights of the Phase 4 UI Specification:
+
+            1) Structured Layout (Not a Google Clone):
+
+                * Top Strip (Session Delta Matrix): Clear visual price progression: $$\text{Yesterday Close (₹207.35)} \longrightarrow \text{Opening Gap (+1.34%)} \longrightarrow \text{Intraday Run} \longrightarrow \text{Live Price (₹213.57, +3.00%) }$$ with an integrated day-range slider and volume conviction meter (1.45x Avg Volume · Strong Conviction).
+
+                * Left Column (Causal Synthesis): Executive verdict, expandable macro drivers (safe-haven demand, supply chain strains, ETF premium inflows), and chart technical verification.
+
+                * Right Column (Source Radar): Verified article cards from Groww, Angel One, Moneycontrol, and Yahoo Finance with domain badges and publish timestamps.
+
+            2) Bi-Directional Hover Linking:
+
+                * Hovering over any source card in the Source Radar subtly highlights the corresponding macro driver sentence on the left with an emerald glow.
+
+                * Hovering over a citation pill inside the text highlights and elevates the corresponding source card on the right.
+
+            3) One-Click Proactive Exploration Chips:
+
+                * Contextual triggers at the bottom (e.g. [Check MCX Spot Futures], [Compare with GOLDBEES], [Examine Volume Anomalies]) that automatically dispatch the follow-up prompt on click without retyping.
+
+            4) Institutional Dark-Mode Aesthetics:
+
+                * Tabular monospace font numbers (tabular-nums) to prevent layout jitter.
+
+                * Slate-900 surface styling, emerald/crimson financial color tokens, and clean responsive collapse for tablets and mobile devices.
+
+
+    ## Expanded `HYBRID_KEYWORDS` @intent_router.py` that explain the sequence of events not Extract numbers
+
+        # Current set limitation when we ask with the following question:
+
+            ```
+                query 1: What happened after the initial decline from the opening price?
+                Response from One Day RIL Chart:
+                    {
+                        Based on RETAINED IMAGE #1, which shows the intra-day performance of Reliance shares on October 16, 2023, up to 10:49 AM IST:
+                        The stock opened at 1,215.00 INR, which was the same as its previous close.
+                        It reached an intra-day high of 1,215.00 INR and an intra-day low of 1,193.00 INR.
+                        As of 10:49 AM IST, the share price was 1,208.30 INR.
+                        This represents a decline of 0.55% or 6.70 INR for the trading session so far.
+                    }
+
+
+                query 2: What changed in Reliance shares during today's trading session?
+                Follow up Response:
+                    {
+                        Based on RETAINED IMAGE #1, after the initial decline from the opening price of 1,215.00 INR:
+                        The share price dropped to its intra-day low of 1,193.00 INR.
+                        Following this low, the price recovered significantly, trending upwards to reach a high point near 1,212.00 INR.
+                        As of 10:49 AM IST, the price was 1,208.30 INR, having pulled back slightly from its recovery peak but still well above its intra-day low.
+                    }
+
+            ```
+
+            * In the query 1 -> The answer is descriptive, not truely `hybrid analysis`.
+
+                - The response complies "what numbers are visible in the chart?" not "How did the stock behave over time?"
+
+            * A good `HYBRID` answer should look like for the query 1 would be something like this:
+
+                ```
+                    Reliance opened at ₹1,215 and experienced a sharp early decline, falling to an intraday low of ₹1,193. Following this sell-off, buying interest emerged and the stock rebounded above ₹1,210. Although some of the recovery was later given back, the share price remained well above its session low at ₹1,208.30. This suggests an early bearish phase followed by a partial recovery during the morning session.
+                ```
+
+                ✔️ The hybrid version explains the sequence of events:
+
+                    | Descriptive           | Hybrid Analysis                                       |
+                    |-----------------------|-------------------------------------------------------|
+                    | Open ₹1,215           | Started at ₹1,215 then decline sharply                |
+                    | Low ₹1,193            | Sellers pushed price to ₹1,193                        |
+                    | Current ₹1,208        | Buyers stepped in and caused a rebound                |
+                    | Down 0.55%            | Partial recovery but still negative for the session   |
+
+
+            * Better `HYBRID` Question for Screenshot Analysis
+
+                ❌ Instead of: "What happened to Reliance shares after Q2 results?"
+                ✔️ What happened after the stock reached its intraday low?
+                ✔️ Describe how the stock moved since market open.
+                ✔️ What trend emerged after the early sell-off?
+                ✔️ How did the stock behave after the initial decline?
+                ✔️ What changed in price action after buyers entered the market?
+                ✔️ What changed in price action after buyers entered the market?
+                ✔️ Explain the sequence of price movements visible in the chart.
+
+        # Extended `hybrid_keywords` to get better results that are oriented towards `visible chart events`:
+
+            ```
+            HYBRID_KEYWORDS = {"after", "since", "change", "moved", "trend after", "what happened", "price action", "trend after", "recovery", "rebound", "bounce", "reversal", "pullback", "selloff", "sell-off", "momentum", "since open", "after low", "after high"}
+
+            ```
+
+            * By extending this AI is encouraged to generate:
+
+                ```
+                Cause/Effect
+                ↓
+                Timeline
+                ↓
+                Interpretation
+                ```
+
+            🧪 Testing expanded hybrid keywords:
+
+                ```
+                    prompt: "Describe how the stock moved since market open"
+
+                    response: {
+
+                        The stock opened at 1,215.00 INR (image 1) and immediately dropped to its daily low of 1,193.00 INR (image 3). Following this decline, it recovered significantly, peaking above 1,210.00 INR before 11:00 am, then fluctuated between approximately 1,205.00 and 1,210.00 INR (image 3). As of the last visible data point around 11:37 am, the stock is trading at 1,209.20 INR, down 0.48% or -5.80 today from its open and previous close (image 1).
+                    }
+
+                ```
+
+                🔭 Observation: Significanlty better
+
+                    ❌ Previous generated answer was simply just `data extraction`
+                    ✔️ New answer now describes a `timeline` that:
+
+                        ✅ Uses sequence words:
+
+                            "immediately dropped"
+                            "following this decline"
+                            "recovered significantly"
+                            "then fluctuated"
+                        ✅ Explains the movement over time rather than listing values
+                        ✅ Gives context to the low and recovery
+
+
+                ## Improve slightly analytical with below response that converts --> `Timeline` to `Timeline + Interpretation`:
+
+                    ✔️ Better:
+
+                        ```
+                        Following the early sell-off, buying interest emerged and the stock recovered significantly, climbing back above ₹1,210 before entering a period of sideways movement.
+                        ```
+                        or
+
+                        ```
+                        The stock experienced an initial bearish phase, followed by a strong rebound from its intraday low. Despite the recovery, it remained slightly below its opening price and previous close.
+                        ```
+
+
+    ## Phase 1 Implementation: Data Source Abstraction & Caching Layer
+
+        # Phase 1 has built out cleanly under `backend/api/services/providers/
+
+            1) Standard Provider Context (`base.py`)
+
+                * GroundArticle: Normalized dataclass capturing `source_id`, `publisher`, `title`, `url`, `published_at`, `snippet`, and `relevance_score`.
+
+                    ✔️ This is essentally a lightweight DTO (Data Transfer Object) for parsing article data around and serializing it with `as_dict()`
+
+                    ✔️ The object will look like:
+
+                        ```
+                        GroundedArticle(
+                            source_id=1,
+                            publisher='Moneycontrol',
+                            title='Nifty rises 2%',
+                            url='https://example.com/nifty',
+                            published_at='2026-10-17T10:30:00Z',
+                            snippet='Markets rallied today.',
+                            relevance_score=1.0
+                        )
+                        ```
+
+
+                * `detect_publisher_from_url`: Domain parsing utility tailored for Indian and Global financial portals (GROW, Angel One, Moneycontrol, Yahoo Finance, Economics Times, LiveMint, Reuters, Trading Economics).
+
+                * BaseFinancialProvider: Abstract base class requiring `get_provider_name()`, `fetch_catalyst_naws()`, and `is_healthy()`
+
+
+            2) Specialized Provider Adaptors
+
+                ** GeminiSearchGroundProvider:
+
+                    ✓ Uses Google GenAI SDK `(google.genai)` with `tools=[{"google_search"}: {}}]`
+                    ✓ Generates targeted financial queries scoped to `grow.in`, `angelone.in`, `moneycontrol.com`, `finance.yahoo.com`
+                    ✓ Safely parses `grounding_metadata.grounding_chunks` into normalized `GroundedArticle` instances.
+
+                ** YahooFinanceProvider:
+
+                    ✓ Uses `yfinance.Ticker.news` as a fast, `zero-search-token` fallback.
+                    ✓ Formats Unix timestamps into human-friendly relative times (e.g., 2h ago)
+
+                ** MockFinancialDataProvider:
+
+                    ✓ In-memory deterministic mock provider with pre-loaded fixtures for testing `SILVERBEES` and equity scenarios.
+
+
+            3) Orchastrator, Multi-Tier Caching & Circuit Breaker `(orchastrator.py)`
+
+                ** Multi-Tier Cache:
+
+                    ✓ L1 Cache: In-memory dictionary with sub-milisecond lookups for repeated queries within the same request/turn.
+
+                    ✓ L2 Cache: Distributed Django/Redis cache with 15-minute TTL `(DEFAULT_NEWS_TTL_SECONDS = 900)
+
+                ** Stale-While-Revalidate (SWR): Services cached within the 10-minute grace window to keep UI response times under 50ms while scheduling background refresh.
+
+                ** CircuitBreaker:
+
+                    ✓ Transitions: CLOSED $\rightarrow$ OPEN $\rightarrow$ HALF_OPEN.
+
+                    ✓ Protects against hammering failing upstream endpoints (trips after 3 consecutive errors; 120s cooldown)
+
+                ** Fallback Chain: $$\text{L1 / L2 Cache} \longrightarrow \text{Gemini Search Grounding} \longrightarrow \text{Yahoo Finance} \longrightarrow \text{Financial RSS} \longrightarrow \text{Graceful Empty List}$$
+
+
+                ** Global Accessor: `get_default_orchastrator()` singleton ready for integration
+
+
+            4) Comprehensive Unit Test Suite
+
+                * `test_providers.py`: Tests publisher detection, article serialization, Yahoo Finance news extraction, Gemini grounding chunks parsing, and RSS XML parsing.
+
+                * `test_orchastrator.py`: Tests L1/L2 cahe hits, force-refresh bypass, fallback execution upon primary provider failure, curcuit breaker trips, half-open recovery, and graceful degradation.
+
+
+                `docker compose exec backend python manage.py test api.services.tests.test_providers --verbosity 2`
+
+                `docker compose exec backend python manage.py test api.services.tests.test_orchastrator --verbosity 2`
+
+
+
+                ## Single Test:
+
+                    `docker compose exec backend python manage.py test api.services.tests.test_orchastrator.CircuitBreakerTest.test_circuit_breaker_transitions -v 2`
+
+                    `docker compose exec backend python manage.py test api.services.tests.test_orchastrator.DataOrchestratorTest.test_force_refresh_bypasses_cache -v 2`
+
+                    `docker compose exec backend python manage.py test api.services.tests.test_orchastrator.DataOrchestratorTest.test_fallback_chain_when_primary_fails -v 2`
+
+                    `docker compose exec backend python manage.py test api.services.tests.test_orchastrator.DataOrchestratorTest.test_circuit_breaker_trips_and_skips_failing_provider -v 2`
+
+    ## Phase 2: Analytical Comparison Engine & Intent Router Upgrade
+
+        # Objective:
+            - Upgrade `intent_router.py` with the catalyst_comparison intent.
+
+            - Implement comparison_service.py to calculate the mathematical deltas (Overnight Gap %, Intraday Run %, Volume Conviction, and ETF Premium/Discount).
+
+            - Update context_builder.py to unify the comparison matrix and grounded news with OCR snapshots.
+
+        # What Was Created & Enhanced:
+
+            1. Root Cause Resolution in `Intent Router (intent_router.py)`
+
+                ⚠️ The Root Cause: In the previous code, the user prompt "why silver is up today compared to uesterday trading" didn't match any `HYBRID_KEYWORD` (after, since, etc.) or `ENRICHED_KEYWORDS` (price, stock, etc), casuing to fall through `image_only` with 0.7 confidence.
+
+                ✔️✔️ The Upgrade:
+
+                    * Added the `catalyst_comparison` intent to `VALID_MODES`.
+                    * Added `CAUSAL_KEYWORDS` (why is, why it is, what caused, reason for, previous trading vs previous close, day over day, etc.) and `INTENT_KEYWORDS` (form open, since open, gap up, intraday run, etc.)
+                    * When a users asks `Why Silver is up today compared to yesterday trading", it now resolves to:
+
+                        ```
+                            {
+                                "intent": "catalyst_comparison",
+                                "source": "keyword",
+                                "confidence": 0.95,
+                                "causal_goal": "EXPLANATORY_CATALYST",
+                                "comparison_scope": "DAY_OVER_DAY",
+                                "requires_grounding": true,
+                                "requires_delta_matrix": true
+                            }
+
+                        ```
+
+                    * Preserved 100% backward compatibility for existing image_only, enriched, and hybrid routers.
+
+
+            2. Comparison Analysis Service (`comparison_service.py`)
+
+                ✔️✔️ Deterministic Financial Mathematics: Eliminates LLM calculation hallucinations by computing exact numbers:
+
+                    * Overnight Session Gap:
+
+                        ```
+                            $$\Delta_{\text{gap}} = P_{\text{open}} - P_{\text{prev}} = 210.13 - 207.35 = \mathbf{+2.78 \ (+1.34%) \longrightarrow \text{GAP_UP}}$$
+
+                        ```
+
+
+                    * Total Day Next Change:
+
+                        ```
+                            $$\Delta_{\text{intraday}} = P_{\text{current}} - P_{\text{open}} = 213.57 - 210.13 = \mathbf{+3.44 \ (+1.64%) }$$
+
+                        ```
+
+                    * Day Range Position:
+
+                        ```
+                            $$\text{Ratio} = \frac{213.57 - 210.13}{214.08 - 210.13} = \mathbf{0.87 \longrightarrow \text{NEAR_DAY_HIGH}}$$
+
+                        ```
+
+                    * Institutional Volume Conviction:
+
+                        ```
+                            $$\text{Ratio} = \frac{\text{Volume}}{\text{Avg Volume}} = \mathbf{1.45 \longrightarrow \text{STRONG CONVICTION}}$$
+
+                        ```
+
+                    * Asset Classification:
+
+                        ```
+                            (detect_asset_class): Detects SILVERBEES / GOLDBEES as COMMODITY_ETF (crucial for domestic premium dynamics) vs EQUITY_INDEX_ETF vs EQUITY.
+
+                        ```
+
+                    * Zero/None Resilence:
+
+                        ```
+                            Handles zero previous close, missing open prices, and flat day ranges without raising ZeroDivisionError.
+
+                        ```
+
+
+            3. Context Builder Upgrade (`context_builder.py`)
+
+                ✔️✔️ Enhanced `build_context` to accept:
+
+                    * `comparison_data: Optional[Dict] = None` (auto-compute from snapshot metrics if not passed)
+
+                    * `grounded_news: Optional[List] = None` (articles from the Phase 1 Orchastrator)
+
+                    * `Intent_data: Optiona[Dict] = None` (intent and casual metadata)
+
+
+                ✔️✔️ Structured output payload now unifies:
+
+                    ```
+                        {
+                            "image_context": { ... },
+                            "market_context": { ... },
+                            "historical_context": { ... },
+                            "comparison_context": {
+                                "symbol": "SILVERBEES",
+                                "asset_class": "COMMODITY_ETF",
+                                "previous_close": 207.35,
+                                "open_price": 210.13,
+                                "current_price": 213.57,
+                                "overnight_gap": 2.78,
+                                "overnight_gap_pct": 1.34,
+                                "gap_type": "GAP_UP",
+                                "intraday_momentum": 3.44,
+                                "intraday_momentum_pct": 1.64,
+                                "total_day_change": 6.22,
+                                "total_day_change_pct": 3.00,
+                                "range_position": "NEAR_DAY_HIGH",
+                                "volume_conviction": "STRONG"
+                            },
+                            "grounded_news_context": [ ... ],
+                            "meta": {
+                                "intent": "catalyst_comparison",
+                                "causal_goal": "EXPLANATORY_CATALYST",
+                                "comparison_scope": "DAY_OVER_DAY",
+                                "has_comparison": true,
+                                "has_grounded_news": true
+                            }
+                        }
+
+                    ```
+
+
+            4. Test Coverage:
+
+                🧪🧪 `test_intent_router.py`:
+
+                    ✔️ Added tests verifying the exact Screenshot 1 prompt, casual inquiries, day-over-day scope, mode overrides, and backward compatibility.
+
+                🧪🧪 `test_comparison_service.py`:
+
+                    ✔️ Tested the exact `SILVERBEES` calculation, gap-down, flat open, volume conviction levels, asset class detection, and zero-resilence edge cases.
+
+                🧪🧪 `test_context_builder.py`:
+
+                    ✔️ Added tests for unified comparison context, auto-computed deltas, and grounded news list integration.
+
+            5. Additional Test Coverage:
+
+                🧪Test cases to be implemented in test_intent_router.py & test_comparison_service.py:
+                🧪test_intent_router_detects_catalyst_comparison_from_why_up_query()
+                🧪test_intent_router_detects_day_over_day_scope()
+                🧪test_comparison_service_calculates_correct_gap_up_and_intraday_run()
+                🧪test_comparison_service_identifies_strong_volume_conviction()
+                🧪test_comparison_service_handles_etf_commodity_asset_class()
+                🧪test_context_builder_assembles_unified_comparison_payload()
+                🧪test_graceful_handling_when_previous_close_is_zero_or_none()
+
+
+
+
+    ## Phase 3 (Prompt Synthesis & Observability Guardrails)
+
+        # Projected Steps:
+
+            ✔️ Update `backend/utils.py` with the Dual-Track Financial System Prompt (Executive Verdict, Macro Drivers with [Source] citation tags, Technical Reconciler, and Proactive Chips).
+
+            ✔️ Implement Deterministic Numeric Reconciler & Telemetry Tracing to ensure the generated text matches the verified comparison numbers with zero hallucination.🧪
+
+        # Actual Implementation:
+
+            ** Phase 3 is now fully implemented under:
+
+                `backend/api/services/observability/` and
+                `backend/api/services/prompt_engine.py`, with updates wired into `backend/utils.py`.
+
+            1. Real-Time Observalbility & AI Guardrails Layer (`backend/api/services/observability`):
+
+                ✔️✔️ DeterministicNumericReconciler:
+
+                    * Eliminate LLM mathematical hallucination by regex-extracting all percentage (X.XX%) and currency amounts (₹XXX.XX) from the output text.
+
+                    * Cross-verifies extracted numbers against the verified `comparison_context` (previous close, open price, current price, gap %, intraday momentum, day high/low).
+
+                    * Returns an `accuracy_score` (0.0 to 1.0) and flags discrenpencies if the model invents figures (e.g. stating +15.5% when the real move was +3.00%)
+
+                ✔️✔️ CitationFaithFulnessScorer:
+
+                    * Parses citation tags in the test (e.g. [Groww], [Moneycontrol], [Angel One], [Yahoo Finance])
+
+                    * Assets that cited publishers match verified articles presents in `grounded_news_context`
+
+                    * Compute a `faithfulness_score` and flags hallucination or ungrounded sources.
+
+                ✔️✔️ TelemetryCollector:
+
+                    * Tarcks each request with a unique `trace_id`
+
+                    * Records stage latencies (`ocr_ms`, `grounding_ms`, `llm_gen_ms`, `total_ms`)
+
+                    * Accounts for input/output tokens and estimates USD cost based on `TOKEN_COST_PER_1K_USD`
+
+                    * Emits structured audit events (`grounded_story_evaluation`)
+
+            2. Dual-Track Financial Prompt Engine (`prompt_engine.py`)
+
+                ✔️✔️ `build_dual_track_prompt`: Instructs Gemini 2.5 Flash to synthesize real-world catalysts with qunatitative charts metrics:
+
+                    * Executive Summary: Core casual verdict with primary citation
+
+                    * Key Macro Drivers: Bulleted geopolitical, economics, and supply drivers with [Source] tags.
+
+                    * Technical Snapshots: Reconciling how news triggered the opening gap-up and intraday buying volume.
+
+                    * Commodity ETF Nuances: Automatically detects `COMODITY_ETF (SILVERBEES, GOLDBEES)` and instructs the model to explain domestic premiums over global physical spot parity.
+
+                    * Proactive Questions: 2-3 actionable follow-up inquires.
+
+                ✔️✔️ `serialize_cockpit_payload`: Formats the model's output into the exact JSON schema required by the Frontend Cockpit.
+
+
+            3. Integration into `backend/utils.py`:
+
+                ✔️✔️ `_build_context_block`: Now appends `COMPARISON CONTEXT` (gaps, momentum, volume conviction, asset class) and `REAL-TIME GROUNDED NEWS & CATALYSTS` into the LLM context
+
+                ✔️✔️ Root cause of Screenshot 1 fixed: `build_financial_system_prompt()` explicitly told Gemini "You cannot fetch live market/external API data... state limitation". Updated `get_follow_up_answer_with_visual_context()` to detect catalyst_comparison intent, fetch grounded news from the DataOrchestrator, compute day-over-day metrics via `compute_day_over_day_comparison()`, run observability guardrails, and attach the Financial Cockpitpayload.
+
+                ✔️✔️ In `verify_captcha_token()`, added a test bypass (X-Captcha-Token: dev-test-token) when DEBUG=True so you do not have to solve image captchas repeatedly while testing in Postman.
+
+                ✔️✔️ `generate_story_enriched`:
+
+                    * Automatically switches to `build_dual_track_prompt` when `intent == "catalyst_comparison".
+
+                    * Runs the `DeterministicNumericReconciler` and `CitationFaithFulnessScorer` on the generated response
+
+                    * Populated `metadata["guardrails"] and `metadata["comparison_matrix"]
+
+            4. Integration into `backend/views.py`:
+
+                ✔️✔️ In `GenerateFollowUpView`, unpacked `cockpit_data` into the response payload so Postman and the UI receive `comparison_matrix`, `grounded_sources`, `macro_drivers`, and `guardrail` while maintaining 100% backward compatibility.
+
+                ✔️✔️ In `GeneratedStory_v2`, add the `elif intent == "catalyst_comparison"` branch for initial story generation.
+
+
+
+            5. Test Suits Added
+
+                🧪 `test_numeric_reconciler.py`: Exact matching tests, hallucination percentage detection, and fabricated price checks.
+                🧪 `test_faithfulness_scorer.py`: Valid citation matches, hallucinated source penalties, and empty context
+                handling.
+
+                    Command:
+                        `docker compose exec backend python manage.py test api.services.tests.test_faithfulness_scorer.FaithfulnessScorerTest.test_evaluate_valid_matching_citations -v 2`
+
+                            Result:
+
+                            ```
+                            {'event': 'citation_faithfulness_evaluated', 'faithfulness_score': 1.0, 'citations_count': 3, 'valid_citations_count': 3, 'unmatched_publishers': []}
+                            ```
+
+                        `docker compose exec backend python manage.py test api.services.tests.test_faithfulness_scorer.FaithfulnessScorerTest.test_evaluate_detects_unmatched_hallucinated_citations -v 2`
+
+                            Result:
+
+                            ```
+                            {'event': 'citation_faithfulness_evaluated', 'faithfulness_score': 0.5, 'citations_count': 2, 'valid_citations_count': 1, 'unmatched_publishers': ['FakeNewsPortal']}
+                            ```
+
+                            `docker compose exec backend python manage.py test api.services.tests.test_faithfulness_scorer.FaithfulnessScorerTest.test_evaluate_empty_sources_with_citations_deducts_score -v 2`
+
+                            Result: Empty Source
+
+                            `docker compose exec backend python manage.py test api.services.tests.test_faithfulness_scorer.FaithfulnessScorerTest.test_evaluate_empty_text -v 2`
+
+                            Result: Empty Text
+
+
+
+                🧪 `test_prompt_engine.py`: Prompt generation with ETF guidance, mock client execution, and Cockpit serialization
+
+                    Command:
+                        `docker compose exec backend python manage.py test api.services.tests.test_prompt_engine.PromptEngineTest.test_build_comparison_context_block --verbosity 2`
+
+
+                    Command:
+                        `docker compose exec backend python manage.py test api.services.tests.test_prompt_engine.PromptEngineTest.test_build_dual_track_prompt_contains_etf_and_rules --verbosity 2`
+
+                    Command:
+                        `docker compose exec backend python manage.py test api.services.tests.test_prompt_engine.PromptEngineTest.test_generate_and_reconcile_with_mock_client --verbosity 2`
+
+                        Result:
+
+                        ```
+                         {'event': 'numeric_reconciliation_complete', 'is_reconciled': True, 'accuracy_score': 1.0, 'numbers_checked': 4, 'discrepancies_found': 0}
+
+                        {'event': 'citation_faithfulness_evaluated', 'faithfulness_score': 1.0, 'citations_count': 3, 'valid_citations_count': 3, 'unmatched_publishers': []}
+                        ```
+
+
+
+                🧪 `test_telemetry.py`: Trace lifecycle, latency breakdown, and token cost calculations.
+
+                    Command:
+                        `docker compose exec backend python manage.py test api.services.tests.test_telemetry --verbosity 2`
+                        Result:
+
+                        ```
+                        {'event': 'grounded_story_evaluation', 'trace_id': 'tr_f28f66e7', 'symbol': 'SILVERBEES', 'intent': 'catalyst_comparison', 'cache_status': 'L2_HIT', 'latencies': {'ocr_ms': 120.5, 'grounding_ms': 350.2, 'llm_gen_ms': 850.0, 'total_ms': 0.05}, 'token_usage': {'prompt_tokens': 500, 'output_tokens': 200, 'total_tokens': 700}, 'estimated_cost_usd': 0.00105, 'eval_scores': {'numeric_accuracy': 1.0, 'citation_faithfulness': 0.95}}
+
+                        ```
+
+                        `docker compose exec backend python manage.py test api.services.tests.test_numeric_reconciler --verbosity 2`
+                        `docker compose exec backend python manage.py test api.services.tests.test_numeric_reconciler.NumericReconcilerTest.test_reconcile_exact_matching_numbers -v 2`
+                            Result:
+
+                            ```
+                            {'event': 'numeric_reconciliation_complete', 'is_reconciled': True, 'accuracy_score': 1.0, 'numbers_checked': 6, 'discrepancies_found': 0}
+                            ```
+
+                        `docker compose exec backend python manage.py test api.services.tests.test_numeric_reconciler.NumericReconcilerTest.test_reconcile_detects_hallucinated_percentage -v 2`
+
+                            Result:
+
+                            ```
+                            {'event': 'numeric_reconciliation_complete', 'is_reconciled': False, 'accuracy_score': 0.85, 'numbers_checked': 3, 'discrepancies_found': 1}
+
+                            ```
+
+                        `docker compose exec backend python manage.py test api.services.tests.test_numeric_reconciler.NumericReconcilerTest.test_reconcile_detects_fabricated_currency_amount -v 2`
+
+                            Result:
+
+                            ```
+                            {'event': 'numeric_reconciliation_complete', 'is_reconciled': False, 'accuracy_score': 0.85, 'numbers_checked': 1, 'discrepancies_found': 1}
+                            ```
+
+                        `docker compose exec backend python manage.py test api.services.tests.test_numeric_reconciler.NumericReconcilerTest.test_empty_text_and_context -v 2`
+
+                            Result: empty
+
+
+
+
+
+    ## Phase 4: Frontend Financial Cockpit UI Componets
+
+        ✔️ With the backend fully equiped (Data Abstraction, Analytical Comparison, Dual-Track Prompting and Observability Guardrails), following are the projected steps to be implemented:
+
+            * Build `FinancialCockpit.jsx` and `FinancialCockpit.css` in `frontend/src/components/`.
+            * Implement the top Session Delta Matrix strip (Yesterday Close ➔ Open Gap ➔ Intraday Range ➔ Current Price).
+            * Implement the Causal Synthesis column on the left and the interactive Source Radar on the right with bi-directional hover linking.
+            * Implement the Proactive Exploration Chips at the bottom.
+
+        ✔️✔️ Projected Frontend Component Architecture to Build:
+
+            A) `SessionDeltaMatrix.jsx`:
+
+                ** Visual cards for Opening Gap, Intraday Momentum, Total Day Change, Range Position bar, and Volume Conviction pill(STRONG / MODERATE / WEAK)
+
+            B) `casualSynthesis.jsx`:
+
+                ** Formatted story narrative with interactive, clickable publisher citation badges ([Groww], [Moneycontrol], [Yahoo Finance]).
+
+            C) `SourceRadar.jsx`:
+
+                ** Clean card deck or collapsible drawer showing verified sources with timestamps and external link icons.
+
+            D) `ProactiveChips.jsx`:
+
+                ** Interactive 1-click pill buttons below the answer that auto-populate the follow-up input.
+
+            E) `TrustBadge.jsx`:
+
+                ** Subtle observability score indicator showing 100% verified numbers & citations
+
+    ##
+
+> Fixes: "Total Tokens" in #Usage Summary Cards:
+
+    ## Root Cause: Variable Shadowing
+
+        📍 in `backend/views.py`, the summary total was calculated at the begining:
+
+            ```
+            total_token_breakdown = _get_generation_totals(token_logs_qs)
+            total_tokens = total_token_breakdown["total_tokens"]  # e.g., 12,306 for User, 249,667 for Admin
+            ```
+            However, futher down in the `for row in metered_usage_rows`: loop:
+
+            ```
+            for row in metered_usage_rows:
+            total_tokens = int(row["usage_total_tokens"] or 0)  # <-- OOPS! Overwrote total_tokens!
+            ```
+            on every iteration, `total_tokens` was overwritten by that individual row's tokens:
+
+                ** In User View (Image 1): The last row in the loop was Sail analysis (1,502 tokens), so the card displayed 1502 instead of 3,759+8,547=12,306.
+
+                ** In Admin View (Image 2): The last row had 0 tokens, so the card displayed 0 instead of 55,192+194,475=249,667.
+
+    ## Fix applied:
+
+        ✔️ Processed `summary_total_tokens = total_token_breakdown["total_tokens"]` for the summary card.
+
+        ✔️ Renamed the row-level variable to `row_total_tokens` inside the loop.
+
+        ✔️ Added a frontend fallback in `Usage.jsx (summary?.total_tokens || (initial_story_tokens + follow_up_tokens)).
+
+> Fixes: "Stories Generated This Month": "0" in #Usage Summary Cards:
+
+    ## Root Cause:
+
+        1. Strict `Narrative` Creation Filter: The query was strictly doing `narratives_qs.filter(created_at__gte=month_start).count()`. If existing reports had active story-generation activity (follow-up turns / regenerate events) this month (November) but their initial parent story was created in an earlier month, or if legacy `Narrative.created_at` was `NULL`, they were not counted.
+
+        2. `is_deleted=False` on `NULL` Fields: In legacy schemas where `is_deleted` is `NULL`, SQL WHERE `is_deleted = false` evaluates to UNKNOWN and excludes those rows.
+
+    ## Fix Applied:
+
+
+        ✔️ Updated the count in both `UsageSummaryView` and `UserDashboardStatsView` to take the distinct union of:
+
+            - Stories whose `Narrative.created_at >= month_start`
+            - Stories that had generation events in `TokenUsageLog` this month `(created_at >= month_start)`
+
+        ✔️ Added resilience against `NULL` values: `Q(is_deleted=False) | Q(is_deleted__isnull=True), deleted_at__isnull=True`.
